@@ -14,13 +14,13 @@
 
 \title{From Memorisation to Generalisation in Small Transformers: Training Dynamics and Hardware Cost on a Consumer GPU}
 \author{Ujjwal Bisht}
-\date{January 2027}
+\date{December 22, 2026}
 
 \begin{document}
 \maketitle
 
 \begin{abstract}
-We investigate delayed generalisation (grokking) on modular addition \((a+b) \bmod 97\) using decoder-only transformers trained on an RTX 4050 Laptop GPU with 6.44 GB of VRAM. Across a 54-run grid varying weight decay \(\{0, 0.3, 1.0\}\), training-data fraction \(\{0.3, 0.5\}\), model width \(\{64, 128, 256\}\), and three random seeds, all 18 runs with zero weight decay memorised the training set within 300 steps but failed to reach 99\% validation accuracy within 30{,}000 steps (censored). With weight decay \(0.3\) or \(1.0\), all 36 runs generalised; median steps to generalise dropped from 4{,}400 to 1{,}600 at width 128 when increasing the training fraction from 0.3 to 0.5, and decreased modestly with width. In a separate stress benchmark, the largest tested model fitting in 6 GB dedicated VRAM had 302.62M parameters and used 5{,}884 MB peak reserved memory; larger models spilled into shared system memory and slowed sharply. Sustained grokking runs drew a mean of about 49.7 W (idle baseline 8.4--12.5 W). Results are limited to one task, one GPU, three seeds, and small models.
+We investigate delayed generalisation (grokking) on modular addition \((a+b) \bmod 97\) using decoder-only transformers trained on an RTX 4050 Laptop GPU with 6.44 GB of VRAM. Across a 54-run grid varying weight decay \(\{0, 0.3, 1.0\}\), training-data fraction \(\{0.3, 0.5\}\), model width \(\{64, 128, 256\}\), and three random seeds, all 18 runs with zero weight decay memorised the training set within at most 300 steps but failed to reach 99\% validation accuracy within 30{,}000 steps (censored). With weight decay \(0.3\) or \(1.0\), all 36 runs generalised; at weight decay \(1.0\), median steps to generalise at width 128 dropped from 4{,}400 to 1{,}600 when increasing the training fraction from 0.3 to 0.5. In a separate stress benchmark (batch size 64, sequence length 32), the largest tested model fitting in 6 GiB dedicated VRAM had 302.62M parameters and used 5{,}884.0 MiB peak reserved memory; larger tested models spilled into shared system memory and slowed sharply. Sustained grokking runs drew a mean of about 49.7 W (idle baseline 8.4--12.5 W). Results are limited to one task, one GPU, three seeds, and small models.
 \end{abstract}
 
 \section{Introduction}
@@ -30,12 +30,12 @@ This report replicates that phenomenon on a consumer laptop GPU and measures its
 \begin{enumerate}
     \item A reproducible 54-run sweep on \((a+b) \bmod 97\) measuring steps to memorisation \(M\), steps to generalisation \(G\), and their gap under weight decay, training fraction, and width variations.
     \item A hardware characterisation on an NVIDIA GeForce RTX 4050 Laptop GPU (6.44 GB), reporting peak VRAM, wall time, driver-reported power, temperature, and energy per run.
-    \item A stress benchmark measuring the largest model that fits within 6 GB dedicated VRAM and the effect of shared-memory spill beyond that limit.
+    \item A stress benchmark measuring the largest tested model that fits within 6 GiB dedicated VRAM in our benchmark configuration and the slowdown beyond that limit.
 \end{enumerate}
 The novelty of this work is low: grokking is established \cite{power2022grokking,nanda2023progress}, and public replication baselines exist. Our contribution is a careful small-scale replication with explicit hardware and energy accounting.
 
 \section{Related Work}
-Power et al.\ \cite{power2022grokking} introduced grokking on small algorithmic datasets and showed that weight decay strongly affects generalisation. Nanda et al.\ \cite{nanda2023progress} analysed modular addition mechanistically, identifying periodic embedding structures and progress measures during training. Subsequent work studied why grokking occurs, including norm/init effects \cite{liu2022omnigrok}, singular learning dynamics \cite{thilak2022grokking}, first-principles analysis \cite{gromov2023grokking}, circuit efficiency competition \cite{varma2023explaining}, and sparse-versus-dense subnetwork competition \cite{merrill2023tale}. Compared with these studies, our experiment does not claim new algorithmic mechanisms; it replicates the task at small scale and adds measured consumer-GPU memory, time, and energy cost.
+Power et al.\ \cite{power2022grokking} introduced grokking on small algorithmic datasets and showed that weight decay strongly affects generalisation. Nanda et al.\ \cite{nanda2023progress} analysed modular addition mechanistically, identifying periodic embedding structures and progress measures during training. Subsequent work studied why grokking occurs, including norm/init effects \cite{liu2022omnigrok}, the slingshot mechanism in adaptive optimisers \cite{thilak2022slingshot}, first-principles analysis of modular arithmetic \cite{gromov2023grokking}, circuit efficiency competition \cite{varma2023explaining}, and sparse-versus-dense subnetwork competition \cite{merrill2023tale}. Compared with these studies, our experiment does not claim new algorithmic mechanisms; it replicates the task at small scale and adds measured consumer-GPU memory, time, and energy cost.
 
 \section{Method}
 \subsection{Task and Data}
@@ -47,28 +47,28 @@ We use a decoder-only transformer with 2 layers, 4 attention heads, MLP hidden s
 \subsection{Training and Operational Definitions}
 Training uses full-batch AdamW with learning rate \(10^{-3}\), betas \((0.9, 0.98)\), and weight decay in \(\{0.0, 0.3, 1.0\}\), for a 30,000-step budget with evaluation every 100 steps on train and validation splits. We define:
 \begin{itemize}
-    \item \textbf{Memorised step \(M\)}: first evaluation where training accuracy \(\ge 0.99\).
-    \item \textbf{Generalised step \(G\)}: first evaluation where validation accuracy \(\ge 0.99\) and remains \(\ge 0.99\) for the next 5 consecutive evaluations (6 evaluations total including the first).
+    \item \textbf{Memorised step \(M\)}: first evaluation where training accuracy \(\ge 0.99\). Because evaluation occurs every 100 steps, the resolution limit is 100 steps; reported \(M=100\) means \emph{at most 100 steps}, and the apparent straight line from step 0 to step 100 in Figure~\ref{fig:rep} is linear interpolation between two evaluation points on a log axis.
+    \item \textbf{Generalised step \(G\)}: first evaluation where validation accuracy \(\ge 0.99\) and remains \(\ge 0.99\) for the next 5 consecutive evaluations (6 evaluations total including the first). \(G\) therefore marks the first \emph{sustained} crossing, not a permanent guarantee against later fluctuations.
     \item \textbf{Grokking gap}: \(G - M\). Runs not reaching \(G\) within 30,000 steps are marked censored and reported as \(>30{,}000\), never equated to 30,000.
 \end{itemize}
 All code and logs were produced with Python 3.12 and PyTorch 2.5.1+cu121 on an NVIDIA GeForce RTX 4050 Laptop GPU (6.44 GB VRAM, CUDA 12.1).
 
 \subsection{Hardware Measurement Protocol}
-Before each run we reset CUDA peak memory statistics and recorded idle power over 1.5 s. Peak VRAM is reported as \texttt{torch.cuda.max\_memory\_allocated()} and \texttt{max\_memory\_reserved()}. Wall time is measured after \texttt{torch.cuda.synchronize()}. Power, temperature, and SM clock are sampled every 0.5 s via NVML when available and otherwise via \texttt{nvidia-smi}; energy is mean power times wall time, reported both gross and with the idle baseline subtracted. Power figures are driver-reported board power, not wall-socket power. The stress benchmark uses the same model family at widths \(256\)--\(3072\) and 2--6 layers, batch size 64, sequence length 32, for 60 steps per configuration.
+Before each run we reset CUDA peak memory statistics and recorded idle power over 1.5 s. Peak VRAM is reported as \texttt{torch.cuda.max\_memory\_allocated()} and \texttt{max\_memory\_reserved()} (values in MiB, \(1{,}024^2\) bytes). Wall time is measured after \texttt{torch.cuda.synchronize()}. Power, temperature, and SM clock are sampled every 0.5 s via NVML when available and otherwise via \texttt{nvidia-smi}; energy is mean power times wall time, reported both gross and with the idle baseline subtracted. Power figures are driver-reported board power, not wall-socket power; the flat \(\sim 49.7\) W plateau during sustained training is consistent with the laptop GPU power limit (verified with \texttt{nvidia-smi -q -d POWER}). The stress benchmark uses the same model family at widths \(256\)--\(3072\) and 2--6 layers, batch size 64, sequence length 32, for 60 steps per configuration.
 
 \section{Results}
 \subsection{Representative Grokking Curve}
-Figure~\ref{fig:rep} shows a representative run (fraction 0.3, seed 0, width 128, weight decay 1.0). Training accuracy exceeds 0.99 at step \(M=100\), while validation accuracy stays low and only satisfies the sustained-threshold criterion at \(G=3{,}400\), giving a gap of 3,300 steps.
+Figure~\ref{fig:rep} shows a representative run (fraction 0.3, seed 0, width 128, weight decay 1.0). Training accuracy first exceeds 0.99 at evaluation step \(M=100\) (at most 100 steps due to evaluation resolution), while validation accuracy stays low and only satisfies the sustained-threshold criterion at \(G=3{,}400\), giving a gap of 3,300 steps. The figure also shows non-monotone training dynamics: training accuracy drops sharply around steps 500--2{,}000 before recovering, and validation accuracy shows brief downward spikes after \(G\).
 
 \begin{figure}[h]
 \centering
 \includegraphics[width=0.78\textwidth]{fig1_representative_grokking.png}
-\caption{Accuracy versus step (log scale) for a representative run (frac 0.3, seed 0, width 128, weight decay 1.0). \(M=100\), \(G=3{,}400\).}
+\caption{Accuracy versus step (log scale) for a representative run (frac 0.3, seed 0, width 128, weight decay 1.0). \(M \le 100\), \(G=3{,}400\).}
 \label{fig:rep}
 \end{figure}
 
 \subsection{Weight Decay, Data Fraction, and Width}
-Table~\ref{tab:grid} and Figure~\ref{fig:gwd} summarise \(G\) across the 54-run grid using median and range over three seeds; every seed is plotted in the figure. All 18 runs with weight decay 0 were censored at 30,000 steps, although at fraction 0.5 validation accuracy slowly rose to about 0.45--0.50 without reaching 0.99. All 36 runs with weight decay 0.3 or 1.0 generalised. Increasing training fraction from 0.3 to 0.5 reduced median \(G\) across widths and weight decays. Increasing width from 64 to 256 was consistent with a modest decrease in median \(G\) in most cells, but seed range was large relative to the width effect.
+Table~\ref{tab:grid} and Figure~\ref{fig:gwd} summarise \(G\) across the 54-run grid using median and range over three seeds; every seed is plotted in the figure. All 18 runs with weight decay 0 were censored at 30,000 steps, although at fraction 0.5 validation accuracy slowly rose to about 0.45--0.50 without reaching 0.99. All 36 runs with weight decay 0.3 or 1.0 generalised. Increasing training fraction from 0.3 to 0.5 reduced median \(G\) across widths and weight decays. Increasing width from 64 to 256 reduced median \(G\) by 31--47\% in three of the four non-censored cells (18,200 to 12,600 at frac 0.3, wd 0.3; 6,200 to 3,300 at frac 0.5, wd 0.3; 1,900 to 1,100 at frac 0.5, wd 1.0), and by 16\% in the fourth (4,300 to 3,600 at frac 0.3, wd 1.0), with large seed variance relative to the width effect.
 
 \begin{table}[h]
 \centering
@@ -95,7 +95,7 @@ Frac & WD & d=64 & d=128 & d=256 \\
 \label{fig:gwd}
 \end{figure}
 
-Several runs showed temporary high validation accuracy followed by a dip (for example, runs at width 256 with weight decay 1.0 and fraction 0.3), which is why the 6-evaluation sustained threshold defined \(G\). Figure~\ref{fig:gap} shows the grokking gap \(G-M\) versus width for the non-censored runs; median gaps are largest at weight decay 0.3 and fraction 0.3.
+Validation accuracy was not always permanently stable after \(G\): for example, the run at width 256, weight decay 0.3, fraction 0.3, seed 2 generalised at \(G=12{,}100\) and later dipped to validation accuracy 0.4952 at step 19,000. Because \(G\) is defined as the first sustained crossing (6 consecutive evaluations \(\ge 0.99\)), it marks when the model first holds generalisation across a window, not a guarantee against later training instability. Figure~\ref{fig:gap} shows the grokking gap \(G-M\) versus width for the non-censored runs; median gaps are largest at weight decay 0.3 and fraction 0.3.
 
 \begin{figure}[h]
 \centering
@@ -104,19 +104,22 @@ Several runs showed temporary high validation accuracy followed by a dip (for ex
 \label{fig:gap}
 \end{figure}
 
+\subsection{Cost to Generalise}
+Because all runs use a fixed 30,000-step budget, total run energy measures the full budget rather than cost up to generalisation. Scaling wall time and mean power by \(G/30{,}000\) gives an estimate of cost to reach \(G\): at fraction 0.5 and weight decay 1.0, median time to generalise rises from about 32\,s at \(d=64\) (\(G=1{,}900\)) to about 59\,s at \(d=256\) (\(G=1{,}100\)). Thus wider models need fewer optimisation steps but cost more wall-clock time and energy to generalise under this hardware configuration.
+
 \section{Hardware Cost}
 Figure~\ref{fig:vram} compares measured peak allocated and reserved VRAM against the naive prediction of 16 bytes per parameter (4 B weights + 4 B gradients + 8 B AdamW states). Measured reserved memory exceeds the 16 B/parameter estimate by roughly 27--67\% across tested sizes, consistent with activation memory, autograd buffers, allocator reservation, and fixed CUDA context overhead.
 
 \begin{figure}[h]
 \centering
 \includegraphics[width=0.82\textwidth]{fig4_vram_vs_params.png}
-\caption{Peak VRAM versus parameter count on RTX 4050 Laptop GPU (6 GB dedicated). Dotted line marks 6,000 MB dedicated VRAM. Points above 6 GB spilled to shared system memory under Windows WDDM.}
+\caption{Peak VRAM versus parameter count on RTX 4050 Laptop GPU (6 GiB dedicated). Dotted line marks 6,000 MiB dedicated VRAM. Points above 6 GiB are consistent with spill into shared system memory under Windows WDDM.}
 \label{fig:vram}
 \end{figure}
 
-In the stress benchmark, the largest tested configuration fitting within 6 GB dedicated VRAM was \(d=2048, L=6\) (302.62M parameters): peak allocated 5,788.3 MB, peak reserved 5,884.0 MB, 1,012.7 ms/step, 2,022 tokens/s. At \(d=2560, L=4\) (315.29M parameters, 6,858.0 MB reserved) and \(d=3072, L=4\) (453.85M parameters, 9,748.0 MB reserved), PyTorch did not raise an out-of-memory error because Windows WDDM spilled to the 11.8 GB shared memory pool; throughput collapsed to 1,177 and 530 tokens/s respectively and mean board power dropped from about 49 W to 44.3 W and 24.9 W.
+In the stress benchmark (batch size 64, sequence length 32, 60 steps), the largest tested configuration fitting within 6 GiB dedicated VRAM was \(d=2048, L=6\) (302.62M parameters): peak allocated 5,788.3 MiB, peak reserved 5,884.0 MiB, 1,012.7 ms/step, 2,022 tokens/s. This is a configuration-specific limit, not a universal parameter cap. At \(d=2560, L=4\) (315.29M parameters, 6,858.0 MiB reserved) and \(d=3072, L=4\) (453.85M parameters, 9,748.0 MiB reserved), PyTorch did not raise an out-of-memory error; performance is consistent with spill into the 11.8 GiB shared system memory pool under Windows WDDM, with throughput collapsing to 1,177 and 530 tokens/s respectively and mean board power dropping from about 49 W to 44.3 W and 24.9 W.
 
-For the 30,000-step grokking runs, Figure~\ref{fig:energy} shows wall time and gross energy versus width. Mean power remained near 49.7 W during sustained runs (idle baseline 8.4--12.5 W); peak temperatures were 75--84\,$^\circ$C and mean SM clocks 1,900--2,300 MHz. Energy per run was therefore driven primarily by wall time, which increased with width and training fraction (e.g., gross energy was about 15--25 kJ at \(d=64\), 22--38 kJ at \(d=128\), and 48--80 kJ at \(d=256\)).
+For the 30,000-step grokking runs, Figure~\ref{fig:energy} shows wall time and gross energy versus width. Mean power remained near 49.7 W during sustained runs (idle baseline 8.4--12.5 W); peak temperatures were 75--84\,$^\circ$C and mean SM clocks 1,900--2,300 MHz. Energy per run was therefore driven primarily by wall time, which increased with width and training fraction (gross energy was about 15--25 kJ at \(d=64\), 22--38 kJ at \(d=128\), and 46.4--81.2 kJ at \(d=256\)).
 
 \begin{figure}[h]
 \centering
@@ -126,16 +129,16 @@ For the 30,000-step grokking runs, Figure~\ref{fig:energy} shows wall time and g
 \end{figure}
 
 \section{Discussion}
-The data are consistent with prior reports that weight decay is necessary for grokking within a finite step budget on this task \cite{power2022grokking,liu2022omnigrok}: every \texttt{wd=0} run memorised but failed to reach 99\% validation accuracy within 30,000 steps, whereas every \texttt{wd=0.3} and \texttt{wd=1.0} run generalised. The slow partial rise of validation accuracy to about 0.45--0.50 at fraction 0.5 and \texttt{wd=0} suggests that additional data alone can induce partial structure without sufficient regularisation to complete the generalising circuit in this budget. Consistent with data-efficiency intuition, doubling the training fraction reduced median \(G\) substantially. Width had a smaller and noisier effect in the direction of faster generalisation at larger width for this grid, though three seeds are insufficient to establish a general scaling law.
+The data are consistent with prior reports that weight decay is necessary for grokking within a finite step budget on this task \cite{power2022grokking,liu2022omnigrok}: every \texttt{wd=0} run memorised but failed to reach 99\% validation accuracy within 30,000 steps, whereas every \texttt{wd=0.3} and \texttt{wd=1.0} run generalised. The slow partial rise of validation accuracy to about 0.45--0.50 at fraction 0.5 and \texttt{wd=0} suggests that additional data alone can induce partial structure without sufficient regularisation to complete the generalising circuit in this budget. Consistent with data-efficiency intuition, doubling the training fraction reduced median \(G\) substantially. Width had a smaller and noisier effect in the direction of faster generalisation in steps at larger width for this grid, though three seeds are insufficient to establish a general scaling law; and as noted above, wider models may still consume more wall time and energy to reach \(G\).
 
 \paragraph{Interpretation regarding AGI (clearly labelled as interpretation).}
 The distinction between memorisation and rule generalisation is a useful concrete analogy for questions about whether AI systems learn transferable mechanisms rather than lookup tables. However, this experiment studies modular addition with models of \(10^5\)--\(10^6\) parameters on one GPU. It provides no evidence about large language models, real-world tasks, or artificial general intelligence; any extension of these results to such questions is interpretation, not measurement.
 
 \section{Limitations}
-This study has several limitations. It uses a single synthetic task ((a+b) mod 97), one consumer laptop GPU (RTX 4050, 6.44 GB), small models, and only three random seeds per configuration, so no statistical significance claims are made. Power is driver-reported board power rather than wall-socket power, and energy is estimated from mean sampled power over wall time. On Windows WDDM, memory beyond 6 GB spilled to shared system memory instead of raising OOM, so the ``largest that fits'' finding applies to dedicated VRAM before spill-induced slowdown. Finally, the project is a small-scale reproduction with low novelty; it does not test large models or real-world generalisation.
+This study has several limitations. It uses a single synthetic task ((a+b) mod 97), one consumer laptop GPU (RTX 4050, 6.44 GB), small models, and only three random seeds per configuration, so no statistical significance claims are made. Power is driver-reported board power rather than wall-socket power, and energy is estimated from mean sampled power over wall time. On Windows WDDM, memory beyond 6 GiB is consistent with spill to shared system memory instead of raising OOM, so the ``largest that fits'' finding applies to our specific benchmark configuration and dedicated VRAM before spill-induced slowdown. Finally, the project is a small-scale reproduction with low novelty; it does not test large models or real-world generalisation.
 
 \section{Conclusion}
-We replicated delayed generalisation on modular addition across 54 small-transformer runs on a consumer laptop GPU. Weight decay and larger training fraction strongly reduced steps to generalisation, while width had a smaller effect and zero weight decay failed within 30,000 steps. On 6 GB dedicated VRAM, models up to 302.62M parameters fit without spill, beyond which shared-memory spill sharply reduced throughput.
+We replicated delayed generalisation on modular addition across 54 small-transformer runs on a consumer laptop GPU. Weight decay and larger training fraction strongly reduced steps to generalisation, while width had a smaller effect and zero weight decay failed within 30,000 steps. In our stress benchmark configuration, models up to 302.62M parameters fit within 6 GiB dedicated VRAM without spill; larger tested models slowed sharply.
 
 \bibliographystyle{plain}
 \bibliography{references}
